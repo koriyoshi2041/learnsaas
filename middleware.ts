@@ -3,11 +3,20 @@ import { auth } from '@/lib/auth'
 import { Ratelimit } from '@upstash/ratelimit'
 import { Redis } from '@upstash/redis'
 
-const ratelimit = new Ratelimit({
-  redis: Redis.fromEnv(),
-  limiter: Ratelimit.slidingWindow(10, '10 s'),
-  analytics: true,
-})
+let _ratelimit: Ratelimit | null = null
+
+function getRatelimit(): Ratelimit | null {
+  if (_ratelimit) return _ratelimit
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim()
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  if (!url || !token) return null
+  _ratelimit = new Ratelimit({
+    redis: new Redis({ url, token }),
+    limiter: Ratelimit.slidingWindow(10, '10 s'),
+    analytics: true,
+  })
+  return _ratelimit
+}
 
 export default auth(async (req) => {
   const { nextUrl } = req
@@ -21,11 +30,18 @@ export default auth(async (req) => {
 
   // Rate limiting for API routes
   if (isApiRoute) {
-    const ip = req.headers.get('x-forwarded-for')?.split(',')[0] ?? '127.0.0.1'
-    const { success } = await ratelimit.limit(ip)
+    const limiter = getRatelimit()
+    if (limiter) {
+      const ip =
+        req.headers.get('x-forwarded-for')?.split(',')[0] ?? '127.0.0.1'
+      const { success } = await limiter.limit(ip)
 
-    if (!success) {
-      return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+      if (!success) {
+        return NextResponse.json(
+          { error: 'Too many requests' },
+          { status: 429 }
+        )
+      }
     }
   }
 
